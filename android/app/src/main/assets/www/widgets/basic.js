@@ -434,27 +434,69 @@ W.media = {
 
     // Fork: a YouTube video sent from the computer (POST /api/cast, state.cast) plays inside this tile, in YouTube's
     // embedded player over the widget. The × takes it off here and on the agent.
-    let castId = '', castEl = null;
+    let castId = '', castEl = null, castFrame = null, castMirror = false, castTitle = '';
+    let ytTime = -1, ytState = -2, ytAt = 0, lastSeek = 0;
+    // YouTube's embedded player speaks postMessage (enablejsapi=1): commands go in, and after "listening" it reports
+    // its time and state ("infoDelivery"). In mirror mode the phone follows the computer's position and pause.
+    const ytCmd = (func, args = []) => { try { castFrame?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func, args }), 'https://www.youtube-nocookie.com'); } catch (_) {} };
+    const onYt = (e) => {
+      if (!castFrame || e.source !== castFrame.contentWindow || !/youtube(-nocookie)?\.com$/.test(new URL(e.origin).hostname)) return;
+      let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch (_) { return; }
+      const info = d?.info;
+      if (d?.event === 'onReady') ytCmd('mute');
+      if (info && typeof info.currentTime === 'number') { ytTime = info.currentTime; ytAt = performance.now(); }
+      if (info && typeof info.playerState === 'number') ytState = info.playerState;
+    };
+    window.addEventListener('message', onYt);
+    const followPc = () => {
+      if (!castMirror || !castFrame || !media || media.phone) return;
+      // the computer moved on to another video: show that one instead
+      if (castTitle && media.title && media.title !== castTitle && BROWSER.test(media.app || '')) {
+        castTitle = media.title;
+        api('/media/cast/from-pc', 'POST', 25000).catch(() => {});
+        return;
+      }
+      const pc = mediaPosMs(media) / 1000;
+      if (media.playing && ytState !== 1 && ytState !== 3) ytCmd('playVideo');
+      if (!media.playing && ytState === 1) ytCmd('pauseVideo');
+      if (ytTime >= 0 && media.durMs > 0) {
+        const phone = ytTime + (ytState === 1 ? (performance.now() - ytAt) / 1000 : 0);
+        // a small lead: the seek itself takes a moment
+        if (Math.abs(phone - pc) > 1.5 && performance.now() - lastSeek > 4000) { lastSeek = performance.now(); ytCmd('seekTo', [pc + (media.playing ? 0.8 : 0), true]); }
+      }
+    };
     const syncCast = () => {
       const c = D.state?.cast;
       const id = c && /^[A-Za-z0-9_-]{11}$/.test(c.videoId || '') ? String(c.id) : '';
-      if (id === castId) return;
+      if (id === castId) { followPc(); return; }
       castId = id;
-      castEl?.remove(); castEl = null;
+      castEl?.remove(); castEl = null; castFrame = null;
       box.classList.toggle('casting', !!id);
       if (!id) return;
+      castMirror = !!c.mirror;
+      castTitle = castMirror ? (media?.title || '') : '';
+      ytTime = -1; ytState = -2; lastSeek = 0;
       const frame = h('iframe', 'cast-frame');
-      frame.src = `https://www.youtube-nocookie.com/embed/${c.videoId}?autoplay=1&playsinline=1&rel=0&modestbranding=1${c.start > 0 ? '&start=' + Math.floor(c.start) : ''}`;
+      const params = new URLSearchParams({ autoplay: '1', playsinline: '1', rel: '0', modestbranding: '1', enablejsapi: '1', origin: location.origin });
+      if (c.start > 0) params.set('start', String(Math.floor(c.start)));
+      // the computer keeps the sound: the phone's copy is muted, without its own controls (taps would only put it out of step)
+      if (castMirror) { params.set('mute', '1'); params.set('controls', '0'); params.set('disablekb', '1'); frame.style.pointerEvents = 'none'; }
+      frame.src = `https://www.youtube-nocookie.com/embed/${c.videoId}?${params}`;
       frame.allow = 'autoplay; encrypted-media; picture-in-picture';
       frame.referrerPolicy = 'strict-origin-when-cross-origin';
       frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
+      frame.addEventListener('load', () => {
+        try { frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: castId, channel: 'widget' }), 'https://www.youtube-nocookie.com'); } catch (_) {}
+        if (castMirror) ytCmd('mute');
+      });
+      castFrame = frame;
       const close = h('button', 'cast-close', '×');
       close.type = 'button';
       close.setAttribute('aria-label', 'Close video');
       close.addEventListener('click', (e) => {
         e.stopPropagation();
         haptic();
-        castEl?.remove(); castEl = null;
+        castEl?.remove(); castEl = null; castFrame = null;
         box.classList.remove('casting');
         api('/media/cast/stop', 'POST').catch(() => {});
       });
@@ -465,8 +507,8 @@ W.media = {
     const BROWSER = /brave|chrom|firefox|edge|opera|vivaldi|youtube/i;
     const toPhone = h('button', 'ic sm cast-to-phone');
     toPhone.type = 'button';
-    toPhone.title = 'Play on phone';
-    toPhone.setAttribute('aria-label', 'Play on phone');
+    toPhone.title = 'Show on phone';
+    toPhone.setAttribute('aria-label', 'Show on phone');
     toPhone.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 3v13h8V5zm2 3.5 5 3-5 3z"/></svg>';
     toPhone.hidden = true;
     let castBusy = false;
@@ -476,7 +518,7 @@ W.media = {
       castBusy = true;
       haptic();
       toPhone.classList.add('busy');
-      toast('Searching YouTube…');
+      toast('Finding the video on YouTube…');
       try { await api('/media/cast/from-pc', 'POST', 25000); emit('tick'); }
       catch (err) { toast(err?.status === 404 ? 'Video not found on YouTube' : t('panel.pcNoAnswer'), 'err'); }
       finally { castBusy = false; toPhone.classList.remove('busy'); }
@@ -488,6 +530,7 @@ W.media = {
         if (kind === 'state') { syncCast(); syncToPhone(); }
         if (scrub && scrub.key !== trackKey()) endScrub(false); // the song changed under the finger
         if (kind === 'fast') {
+          if (castMirror && castFrame) followPc();
           if (!media || scrub) return; // while the bar is held it shows the chosen time, not the song's
           if (media.durMs > 0) {
             const pos = mediaPosMs(media);
@@ -574,7 +617,7 @@ W.media = {
           else { img.classList.remove('on'); setArtColor(null); }
         }
       },
-      destroy() { dropBar(); dropVol(); endScrub(false); cancelVolumeDrag(); castEl?.remove(); castEl = null; },
+      destroy() { dropBar(); dropVol(); endScrub(false); cancelVolumeDrag(); castEl?.remove(); castEl = null; window.removeEventListener('message', onYt); },
     };
   },
 };

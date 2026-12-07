@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 namespace PhoneBox.Agent;
 
 /// <summary>A YouTube video sent from the computer to the phone. The Now Playing widget plays it in place (embedded player).</summary>
-public sealed record CastItem(string Id, string VideoId, int Start, long At);
+/// <param name="Mirror">The computer keeps playing (and its sound): the phone shows the picture muted and follows it.</param>
+public sealed record CastItem(string Id, string VideoId, int Start, long At, bool Mirror = false);
 
 /// <summary>
 /// Play a YouTube video on the phone: POST /api/cast?url=… (local only) sets it, it travels to the phone in the state
@@ -78,7 +79,7 @@ public static partial class CastStore
         var start = (int)(m.PosMs / 1000);
         var item = Play(best);
         if (item is null) return (null, "This video was not found on YouTube");
-        item = item with { Start = start };
+        item = item with { Start = start, Mirror = true };
         Volatile.Write(ref _current, item);
         StateSignal.Poke();
         return (item, null);
