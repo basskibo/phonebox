@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Send a YouTube video to the phone: it plays in the Now Playing widget.
+#   phonebox-cast <youtube-url>   send this link
+#   phonebox-cast                 send the link in the clipboard
+#   phonebox-cast stop            take the video off the phone
+set -euo pipefail
+PORT="${PHONEBOX_PORT:-8765}"
+base="http://127.0.0.1:$PORT/api"
+if [[ "${1:-}" == "stop" ]]; then
+  curl -fsS --noproxy 127.0.0.1 -X POST "$base/cast/stop" >/dev/null && echo "stopped"; exit 0
+fi
+url="${1:-}"
+if [[ -z "$url" ]]; then
+  url="$( (wl-paste -n 2>/dev/null || xclip -o -selection clipboard 2>/dev/null || xsel -ob 2>/dev/null) | head -c 2000)"
+fi
+[[ -n "$url" ]] || { echo "usage: phonebox-cast <youtube-url> | stop" >&2; exit 2; }
+out="$(curl -sS --noproxy 127.0.0.1 -X POST --get --data-urlencode "url=$url" "$base/cast" -w '\n%{http_code}')"
+code="${out##*$'\n'}"; body="${out%$'\n'*}"
+if [[ "$code" == 200 ]]; then
+  echo "playing on phone: $url"
+  command -v notify-send >/dev/null && notify-send -i video-x-generic "PhoneBox" "Playing on phone" || true
+else
+  echo "failed ($code): $body" >&2
+  command -v notify-send >/dev/null && notify-send "PhoneBox" "Not a YouTube link" || true
+  exit 1
+fi

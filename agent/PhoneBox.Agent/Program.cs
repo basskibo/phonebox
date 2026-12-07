@@ -750,6 +750,8 @@ object State(IServiceProvider sp, long? ev, bool includeAndroid = true)
         toggles = Shortcuts.States(sp.GetRequiredService<ConfigStore>().Get(), push, sp.GetRequiredService<AudioControl>()),
         cycles = Shortcuts.CycleStates(sp.GetRequiredService<ConfigStore>().Get()),
         phoneMic = sp.GetRequiredService<PhoneMic>().PhoneState(),
+        // a YouTube video sent to the phone (fork: play it in the Now Playing tile)
+        cast = CastStore.Current,
     };
 }
 
@@ -1210,6 +1212,13 @@ app.MapGet("/api/stream", async (HttpContext ctx, PushStore push, SessionMonitor
         log.LogInformation("live stream closed ({Via})", via);
     }
 });
+
+// Fork: send a YouTube video to the phone. /api/cast is local only (the phone may not reach it, see Lan.AllowedOverLan);
+// /api/media/cast/stop is under /api/media, so the widget's close button reaches it over USB and Wi-Fi too.
+app.MapPost("/api/cast", (string? url) =>
+    CastStore.Play(url ?? "") is { } c ? Results.Json(c) : Results.BadRequest(new { error = "not a YouTube link" }));
+app.MapPost("/api/cast/stop", () => { CastStore.Stop(); return Results.Ok(new { ok = true }); });
+app.MapPost("/api/media/cast/stop", () => { CastStore.Stop(); return Results.Ok(new { ok = true }); });
 
 // Claude Code PermissionRequest hook (local only): waits for Allow / Deny from the phone, prints nothing otherwise.
 app.MapPost(ClaudeHook.Endpoint, async (HttpRequest req, ConfigStore cfg, ApprovalStore approvals, SessionMonitor sessions) =>

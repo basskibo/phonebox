@@ -432,8 +432,38 @@ W.media = {
       } catch (_) {}
     });
 
+    // Fork: a YouTube video sent from the computer (POST /api/cast, state.cast) plays inside this tile, in YouTube's
+    // embedded player over the widget. The × takes it off here and on the agent.
+    let castId = '', castEl = null;
+    const syncCast = () => {
+      const c = D.state?.cast;
+      const id = c && /^[A-Za-z0-9_-]{11}$/.test(c.videoId || '') ? String(c.id) : '';
+      if (id === castId) return;
+      castId = id;
+      castEl?.remove(); castEl = null;
+      box.classList.toggle('casting', !!id);
+      if (!id) return;
+      const frame = h('iframe', 'cast-frame');
+      frame.src = `https://www.youtube-nocookie.com/embed/${c.videoId}?autoplay=1&playsinline=1&rel=0&modestbranding=1${c.start > 0 ? '&start=' + Math.floor(c.start) : ''}`;
+      frame.allow = 'autoplay; encrypted-media; picture-in-picture';
+      frame.referrerPolicy = 'strict-origin-when-cross-origin';
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
+      const close = h('button', 'cast-close', '×');
+      close.type = 'button';
+      close.setAttribute('aria-label', 'Close video');
+      close.addEventListener('click', (e) => {
+        e.stopPropagation();
+        haptic();
+        castEl?.remove(); castEl = null;
+        box.classList.remove('casting');
+        api('/media/cast/stop', 'POST').catch(() => {});
+      });
+      castEl = h('div', 'cast-wrap', frame, close);
+      box.append(castEl);
+    };
     return {
       update(kind) {
+        if (kind === 'state') syncCast();
         if (scrub && scrub.key !== trackKey()) endScrub(false); // the song changed under the finger
         if (kind === 'fast') {
           if (!media || scrub) return; // while the bar is held it shows the chosen time, not the song's
@@ -522,7 +552,7 @@ W.media = {
           else { img.classList.remove('on'); setArtColor(null); }
         }
       },
-      destroy() { dropBar(); dropVol(); endScrub(false); cancelVolumeDrag(); },
+      destroy() { dropBar(); dropVol(); endScrub(false); cancelVolumeDrag(); castEl?.remove(); castEl = null; },
     };
   },
 };
