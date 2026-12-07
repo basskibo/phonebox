@@ -12,6 +12,8 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 echo "==> Building the agent"
 dotnet publish "$root/agent/PhoneBox.Agent" -c Release -f net10.0 -r linux-x64 --self-contained true \
   -p:PublishSingleFile=true -o "$work/out" --nologo -v q --disable-build-servers
+# a broken dotnet can exit 0 without building anything: never stop the running agent for nothing
+[ -x "$work/out/PhoneBoxAgent" ] || { echo "build produced no PhoneBoxAgent; the installed agent was left alone" >&2; exit 1; }
 
 echo "==> Installing to $app"
 systemctl --user stop phonebox.service 2>/dev/null || pkill -x PhoneBoxAgent || true
