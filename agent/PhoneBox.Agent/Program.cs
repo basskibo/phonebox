@@ -1218,6 +1218,16 @@ app.MapGet("/api/stream", async (HttpContext ctx, PushStore push, SessionMonitor
 app.MapPost("/api/cast", (string? url) =>
     CastStore.Play(url ?? "") is { } c ? Results.Json(c) : Results.BadRequest(new { error = "not a YouTube link" }));
 app.MapPost("/api/cast/stop", () => { CastStore.Stop(); return Results.Ok(new { ok = true }); });
+// "Play on phone" in Now Playing: find the video the computer plays, pause it there, play it on the phone from the same second
+app.MapPost("/api/media/cast/from-pc", async (MediaMonitor media, ControlDeck deck, CancellationToken ct) =>
+{
+    var m = deck.EffectiveMedia(media.Snapshot());
+    var (item, error) = await CastStore.FromPcAsync(m, ct);
+    if (item is null) return Results.Json(new { error }, statusCode: 404);
+    if (m?.Playing == true) await media.PauseAsync();
+    StateSignal.Poke();
+    return Results.Json(item);
+});
 app.MapPost("/api/media/cast/stop", () => { CastStore.Stop(); return Results.Ok(new { ok = true }); });
 
 // Claude Code PermissionRequest hook (local only): waits for Allow / Deny from the phone, prints nothing otherwise.

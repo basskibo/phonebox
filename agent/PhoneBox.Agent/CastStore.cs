@@ -30,6 +30,72 @@ public static partial class CastStore
         if (Interlocked.Exchange(ref _current, null) is not null) StateSignal.Poke();
     }
 
+    /// <summary>
+    /// "Play on phone" for the video the computer plays: browsers give MPRIS a title, a channel and a length but no
+    /// link, so the video is looked up on YouTube (yt-dlp search) by title and channel, checked against the length,
+    /// paused on the computer and cast from the same second. Returns the cast, or an error for the phone to show.
+    /// </summary>
+    public static async Task<(CastItem? Item, string? Error)> FromPcAsync(MediaSnapshot? m, CancellationToken ct)
+    {
+        if (m is null || string.IsNullOrWhiteSpace(m.Title)) return (null, "Nothing is playing on the computer");
+        if (YtDlp() is not { } ytdlp) return (null, "yt-dlp is not installed");
+        var query = m.Title.Contains(m.Artist, StringComparison.OrdinalIgnoreCase) ? m.Title : $"{m.Title} {m.Artist}";
+        var psi = new System.Diagnostics.ProcessStartInfo(ytdlp)
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+        };
+        foreach (var a in new[] { "--flat-playlist", "--no-warnings", "--print", "%(id)s\t%(duration)s\t%(channel)s\t%(title)s", "ytsearch5:" + query })
+            psi.ArgumentList.Add(a);
+        string output;
+        using (var p = System.Diagnostics.Process.Start(psi)!)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                var read = p.StandardOutput.ReadToEndAsync(timeout.Token);
+                _ = p.StandardError.ReadToEndAsync(timeout.Token);
+                await p.WaitForExitAsync(timeout.Token);
+                output = await read;
+            }
+            catch (OperationCanceledException) { try { p.Kill(true); } catch { } return (null, "YouTube search took too long"); }
+        }
+        var durSec = m.DurMs / 1000.0;
+        string? best = null; var bestScore = 0;
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = line.Split('\t');
+            if (f.Length < 4 || !BareId().IsMatch(f[0])) continue;
+            var score = 0;
+            if (string.Equals(f[3].Trim(), m.Title.Trim(), StringComparison.OrdinalIgnoreCase)) score += 4;
+            if (m.Artist.Length > 0 && string.Equals(f[2].Trim(), m.Artist.Trim(), StringComparison.OrdinalIgnoreCase)) score += 2;
+            if (durSec > 0 && double.TryParse(f[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d))
+                score += Math.Abs(d - durSec) <= 3 ? 4 : Math.Abs(d - durSec) > 15 ? -4 : 0;
+            if (score > bestScore) { bestScore = score; best = f[0]; }
+        }
+        // the title alone is not enough (re-uploads); with a known length it must match it as well
+        if (best is null || bestScore < (durSec > 0 ? 6 : 4)) return (null, "This video was not found on YouTube");
+        var start = (int)(m.PosMs / 1000);
+        var item = Play(best);
+        if (item is null) return (null, "This video was not found on YouTube");
+        item = item with { Start = start };
+        Volatile.Write(ref _current, item);
+        StateSignal.Poke();
+        return (item, null);
+    }
+
+    private static string? YtDlp()
+    {
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin")))
+        {
+            if (dir.Length == 0) continue;
+            var f = Path.Combine(dir, OperatingSystem.IsWindows() ? "yt-dlp.exe" : "yt-dlp");
+            if (File.Exists(f)) return f;
+        }
+        return null;
+    }
+
     /// <summary>The video id and start second of a YouTube link (watch, youtu.be, shorts, embed, live, music) or a bare id.</summary>
     internal static (string VideoId, int Start)? Parse(string? url)
     {

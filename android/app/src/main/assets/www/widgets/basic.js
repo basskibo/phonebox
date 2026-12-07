@@ -461,9 +461,31 @@ W.media = {
       castEl = h('div', 'cast-wrap', frame, close);
       box.append(castEl);
     };
+    // Fork: "play on phone" for a browser video the computer plays (the agent finds it on YouTube by title and channel)
+    const BROWSER = /brave|chrom|firefox|edge|opera|vivaldi|youtube/i;
+    const toPhone = h('button', 'ic sm cast-to-phone');
+    toPhone.type = 'button';
+    toPhone.title = 'Play on phone';
+    toPhone.setAttribute('aria-label', 'Play on phone');
+    toPhone.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 3v13h8V5zm2 3.5 5 3-5 3z"/></svg>';
+    toPhone.hidden = true;
+    let castBusy = false;
+    toPhone.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (castBusy) return;
+      castBusy = true;
+      haptic();
+      toPhone.classList.add('busy');
+      toast('Searching YouTube…');
+      try { await api('/media/cast/from-pc', 'POST', 25000); emit('tick'); }
+      catch (err) { toast(err?.status === 404 ? 'Video not found on YouTube' : t('panel.pcNoAnswer'), 'err'); }
+      finally { castBusy = false; toPhone.classList.remove('busy'); }
+    });
+    q('.m-controls [data-media="next"]').after(toPhone);
+    const syncToPhone = () => { toPhone.hidden = !(media && !media.phone && media.title && BROWSER.test(media.app || '')); };
     return {
       update(kind) {
-        if (kind === 'state') syncCast();
+        if (kind === 'state') { syncCast(); syncToPhone(); }
         if (scrub && scrub.key !== trackKey()) endScrub(false); // the song changed under the finger
         if (kind === 'fast') {
           if (!media || scrub) return; // while the bar is held it shows the chosen time, not the song's
